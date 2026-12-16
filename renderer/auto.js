@@ -14,21 +14,60 @@ $('budget').addEventListener('input', () => { profile.budget = +$('budget').valu
 $('use').addEventListener('input', () => { profile.use = $('use').value; saveProfile(); });
 
 // ---------- first run: what the user wants, and whether Claude Code is ready
-function firstRun() {
-  if (localStorage.getItem('setupDone')) return;
-  const d = $('setup');
-  $('s-budget').value = profile.budget; $('s-use').value = profile.use; $('s-kmy').value = profile.kmy; $('s-fuel').value = profile.fuel;
-  d.showModal();
-  $('s-claude').textContent = 'Checking Claude Code…';
+let aiEngine = 'claude';
+vin.aiConfig().then(c => { aiEngine = c.engine; });
+function testAI() {
+  const gem = aiEngine === 'gemini';
+  $('s-claude').textContent = gem ? 'Testing Gemini…' : 'Checking Claude Code…';
   vin.ai({ mode: 'ping', schema: O({ ok: B }), system: 'Answer with ok true.', content: [{ type: 'text', text: 'ok?' }] })
-    .then(r => { $('s-claude').innerHTML = r.ok ? '<b class="tag ok">Ready</b> Claude Code is installed and signed in.' : '<b class="tag bad">Not ready</b> ' + esc(r.error || '') + '<br>Install Claude Code (claude.com/claude-code), open a terminal, run <code>claude</code> once and sign in, then reopen VIN Check. Data is still collected without it; the verdicts need it.'; })
-    .catch(e => { $('s-claude').textContent = 'Claude Code check failed: ' + e.message; });
+    .then(async r => {
+      const c = await vin.aiConfig();
+      $('s-claude').innerHTML = r.ok ? '<b class="tag ok">Ready</b> ' + (gem ? 'Gemini works (' + esc(c.model) + ').' : 'Claude Code is installed and signed in.')
+        : '<b class="tag bad">Not ready</b> ' + esc(r.error || '') + '<br>' + (gem ? 'Make a free key at aistudio.google.com/apikey, paste it above and press Save and test.'
+          : 'Install Claude Code (claude.com/claude-code), open a terminal, run <code>claude</code> once and sign in, then reopen VIN Check. Or pick Gemini above to use it free.') + ' Data is still collected without AI; the verdicts need it.';
+    })
+    .catch(e => { $('s-claude').textContent = 'AI check failed: ' + e.message; });
+}
+function drawEngine() {
+  document.querySelectorAll('[name=s-engine]').forEach(r => { r.checked = r.value === aiEngine; });
+  $('s-gem').hidden = aiEngine !== 'gemini';
+}
+document.querySelectorAll('[name=s-engine]').forEach(r => r.addEventListener('change', async () => {
+  const c = await vin.aiConfigSet({ engine: r.value }); aiEngine = c.ok?.engine || r.value; drawEngine();
+  if (aiEngine === 'claude' || c.ok?.hasKey) testAI(); else $('s-claude').textContent = 'Paste your Gemini key, then press Save and test.';
+}));
+$('s-gsave').addEventListener('click', async () => {
+  const c = await vin.aiConfigSet({ engine: 'gemini', key: $('s-gkey').value }); $('s-gkey').value = '';
+  if (c.error) { $('s-claude').textContent = c.error; return; }
+  aiEngine = 'gemini'; drawEngine(); testAI();
+});
+async function openSettings() {
+  const d = $('setup'), c = await vin.aiConfig(); aiEngine = c.engine;
+  $('s-budget').value = profile.budget; $('s-use').value = profile.use; $('s-kmy').value = profile.kmy; $('s-fuel').value = profile.fuel;
+  if (typeof hunt !== 'undefined') $('s-towns').value = hunt.area || '';
+  $('s-gkey').placeholder = c.hasKey ? 'Key saved (paste a new one to replace it)' : 'Paste your key';
+  $('s-go').textContent = localStorage.getItem('setupDone') ? 'Save' : 'Start';
+  drawEngine(); d.showModal();
+  if (aiEngine === 'claude' || c.hasKey) testAI(); else $('s-claude').textContent = 'Paste your Gemini key, then press Save and test.';
+}
+$('setbtn').addEventListener('click', openSettings);
+function firstRun() {
+  if (!localStorage.getItem('setupDone')) openSettings();
+}
+{
+  const d = $('setup');
   $('s-go').addEventListener('click', () => {
     Object.assign(profile, { budget: +$('s-budget').value || 0, use: $('s-use').value.trim() || 'Daily driving', kmy: +$('s-kmy').value || 0, fuel: +$('s-fuel').value || 0 });
     saveProfile(); $('budget').value = profile.budget; $('use').value = profile.use; $('kmy').value = profile.kmy; $('fuelp').value = profile.fuel;
-    if (typeof hunt !== 'undefined') { const t = $('s-towns').value.trim(); hunt.area = t; hunt.max = profile.budget; hunt.searches.forEach(s => { s.cities = t; if (!s.make && !s.makeId) s.pTo = profile.budget; }); saveHunt(); }
+    if (typeof hunt !== 'undefined') {
+      const t = $('s-towns').value.trim(), first = !localStorage.getItem('setupDone');
+      if (t !== (hunt.area || '')) { hunt.area = t; hunt.searches.forEach(s => { s.cities = t; }); }
+      if (first) { hunt.max = profile.budget; hunt.searches.forEach(s => { if (!s.make && !s.makeId) s.pTo = profile.budget; }); }
+      saveHunt();
+    }
     localStorage.setItem('setupDone', '1'); d.close();
-  }, { once: true });
+    if (typeof drawReport === 'function') drawReport();
+  });
 }
 setTimeout(firstRun, 300);
 

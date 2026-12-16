@@ -4,6 +4,19 @@ const { spawn, execFile } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { app } = require('electron');
+const { runGemini, geminiKey, setGeminiKey, geminiModel } = require('./gemini');
+
+// Which AI does the checks: the user's Claude Code (default) or Gemini with the user's own key (free tier works)
+const cfgFile = () => path.join(app.getPath('userData'), 'ai.json');
+function aiConfig() { let c = {}; try { c = JSON.parse(fs.readFileSync(cfgFile(), 'utf8')); } catch {} return { engine: c.engine === 'gemini' ? 'gemini' : 'claude', hasKey: !!geminiKey(), model: geminiModel() }; }
+function setAiConfig({ engine, key } = {}) {
+  if (key !== undefined && key !== null) setGeminiKey(key);
+  if (engine) fs.writeFileSync(cfgFile(), JSON.stringify({ engine: engine === 'gemini' ? 'gemini' : 'claude' }));
+  Object.assign(health, { signin: null, at: '' });
+  return aiConfig();
+}
+const aborts = new Set();
 
 const MODES = {
   plate: { minutes: 3, tools: '' },
@@ -33,9 +46,27 @@ async function findClaude() {
   return new Promise(res => execFile('where.exe', ['claude.exe'], { windowsHide: true }, (e, out) => res(e ? '' : out.split(/\r?\n/)[0].trim())));
 }
 
-async function runAI({ mode, system, schema, content }, onProgress) {
-  const m = MODES[mode];
+async function runAI(job, onProgress) {
+  const m = MODES[job.mode];
   if (!m) throw new Error('unknown check');
+  if (aiConfig().engine === 'gemini') {
+    if (m.notion) throw new Error('Notion updates through the AI need Claude: add a Notion secret instead');
+    const ac = new AbortController(); aborts.add(ac);
+    const timer = setTimeout(() => ac.abort(), m.minutes * 60000);
+    try {
+      const out = await runGemini(job, m.minutes, m.effort, onProgress, ac.signal);
+      Object.assign(health, { signin: null, at: new Date().toISOString() });
+      return out;
+    } catch (e) {
+      if (/API key not valid|API_KEY_INVALID|PERMISSION_DENIED|No Gemini key/i.test(e.message)) Object.assign(health, { signin: { state: 'expired' }, at: new Date().toISOString() });
+      if (ac.signal.aborted && !ac.stopped) throw new Error('Gemini took longer than ' + m.minutes + ' minutes');
+      throw e;
+    } finally { clearTimeout(timer); aborts.delete(ac); }
+  }
+  return runClaude(job, m, onProgress);
+}
+
+async function runClaude({ mode, system, schema, content }, m, onProgress) {
   const exe = await findClaude();
   if (!exe) throw new Error('Claude Code isn\'t installed on this PC');
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|ANTHROPIC|ELECTRON)/i.test(k)));
@@ -89,5 +120,5 @@ async function runAI({ mode, system, schema, content }, onProgress) {
     p.stdin.end(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
   });
 }
-function stopAI() { for (const p of running) { p.stopped = true; p.kill(); } }
-module.exports = { runAI, stopAI, aiHealth: () => health };
+function stopAI() { for (const p of running) { p.stopped = true; p.kill(); } for (const a of aborts) { a.stopped = true; a.abort(); } }
+module.exports = { runAI, stopAI, aiHealth: () => ({ ...health, engine: aiConfig().engine }), aiConfig, setAiConfig };

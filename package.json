@@ -1,7 +1,7 @@
 {
   "name": "vin-check",
   "productName": "VIN Check",
-  "version": "1.6.1",
+  "version": "1.7.0",
   "description": "Checks a used car by VIN before you buy it.",
   "author": "Zorox5232",
   "license": "MIT",

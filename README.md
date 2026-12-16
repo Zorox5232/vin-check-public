@@ -28,7 +28,14 @@ VIN Check can also search autoplius for you, by hand or once a day, even when th
 ## What you need
 
 - **Windows 10 or 11.**
-- **[Claude Code](https://claude.com/claude-code), installed and signed in.** VIN Check runs your own Claude Code for the verdicts, so it uses your Claude plan; there is no separate key. To sign in, open a terminal, run `claude` once and follow the steps. Without Claude Code the app still collects the data, but gives no verdicts.
+- **An AI for the verdicts, either of these** (pick it on first launch, or later under **Settings**):
+  - **[Claude Code](https://claude.com/claude-code)**, installed and signed in (best results). It uses your Claude Pro or Max plan, or a pay-as-you-go Anthropic Console account. To sign in, open a terminal, run `claude` once and follow the steps.
+  - **Google Gemini, free.** Make a key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) with a Google account and paste it in Settings. VIN Check picks the newest free Flash model. On the free plan:
+    - The deep check can't search the web, so it works from what Gemini knows.
+    - There are daily limits. When you hit one, the next daily search retries.
+    - Google may use what you send (advert text and photos) to improve its products.
+
+  Without either, the app still collects the data but gives no verdicts. The Notion updates that run through Claude's own Notion connection need Claude; with Gemini, use a Notion secret.
 - **An autoplius.lt account (optional).** Log in once in the app's site viewer and VIN Check can read the VIN that an advert shows to logged-in users. Your login stays inside the app.
 - **Notion (optional).** Matches, watched cars and each car's full results go to a "Cars (VIN Check)" database in a Notion page you pick, so you can read them on your phone. To connect it:
   1. Make an internal connection at notion.so/profile/integrations.
@@ -37,7 +44,7 @@ VIN Check can also search autoplius for you, by hand or once a day, even when th
 
 ## Install
 
-Download `VIN Check Setup x.y.z.exe` from [Releases](../../releases) and run it. The installer isn't code-signed, so Windows SmartScreen may warn you: choose **More info → Run anyway**.
+Download `VIN-Check-Setup-x.y.z.exe` from [Releases](../../releases) and run it. The installer isn't code-signed, so Windows SmartScreen may warn you: choose **More info → Run anyway**.
 
 On first launch, VIN Check asks for:
 - your budget, including repairs

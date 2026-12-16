@@ -216,7 +216,8 @@ async function runHunt(manual, mode = manual ? 'search' : 'all') {
 async function checkHealth(r) {
   const h = await vin.aiHealth() || {}, now = today(), found = {};
   const login = 'On the PC, open a terminal and run: claude auth login';
-  if (h.signin?.state === 'expired') found.signin = ['Claude sign-in expired', 'VIN Check can\'t use Claude: no quick checks, reports, deep scans, model years or Notion updates through Claude. ' + login];
+  if (h.signin?.state === 'expired' && h.engine === 'gemini') found.signin = ['Gemini key not working', 'VIN Check can\'t use Gemini: no quick checks, reports or deep scans. Open Settings at the top of VIN Check and paste a working key from aistudio.google.com/apikey.'];
+  else if (h.signin?.state === 'expired') found.signin = ['Claude sign-in expired', 'VIN Check can\'t use Claude: no quick checks, reports, deep scans, model years or Notion updates through Claude. ' + login];
   else if (h.signin?.state === 'expiring' && h.signin.from <= new Date(Date.now() + 2 * 864e5).toISOString().slice(0, 10)) found.signin = ['Claude sign-in ends soon', 'It ends between ' + h.signin.from + ' and ' + h.signin.to + '. ' + login + ' before then.'];
   else if (hunt.alerts?.signin && !h.signin && !h.at) found.signin = [hunt.alerts.signin.title, hunt.alerts.signin.text]; // nothing ran yet: keep what was known
   if (r.failed) found.run = ['Car search failed', r.failed];
@@ -241,7 +242,7 @@ async function checkHealth(r) {
   hunt.alerts = next; saveHunt(); drawAlerts();
   for (const a of out) if (!a.fixed) vin.notify('VIN Check: ' + a.title, a.text);
   // Through Claude only when Claude works; a Notion secret works either way
-  if (out.length && (next.signin?.title !== 'Claude sign-in expired' || await useApi())) {
+  if (out.length && (!/Claude sign-in expired/.test(next.signin?.title || '') || await useApi())) {
     await toNotion(out).then(() => { for (const a of out) if (next[a.alert]) next[a.alert].sent = true; saveHunt(); }, e => console.warn('alert to Notion', e.message));
   }
 }
@@ -576,7 +577,7 @@ Rows:
 }
 async function toNotion(changes) {
   if (!changes.length || !notionOn()) return;
-  if (!(await useApi())) return NOTION.ds ? claudeRows(changes.map(rowOf)) : undefined;
+  if (!(await useApi())) return NOTION.ds && (await vin.aiConfig()).engine === 'claude' ? claudeRows(changes.map(rowOf)) : undefined;
   for (const x of changes) {
     try { await upsertRow(rowOf(x)); }
     catch (e) { if (/not found/i.test(e.message) && hunt.db) { hunt.db = ''; hunt.rows = {}; saveHunt(); await upsertRow(rowOf(x)); } else throw e; }

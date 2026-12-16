@@ -9,6 +9,8 @@ contextBridge.exposeInMainWorld('vin', {
   notify: (title, body) => ipcRenderer.invoke('notify', title, body),
   pdf: (html, name, open) => ipcRenderer.invoke('pdf', html, name, open),
   notionAttach: (pageId, file) => ipcRenderer.invoke('notion-attach', pageId, file),
+  aiConfig: () => ipcRenderer.invoke('ai-config'),
+  aiConfigSet: c => ipcRenderer.invoke('ai-config-set', c),
   siteLoggedIn: () => ipcRenderer.invoke('site-logged-in'),
   onAiProgress: cb => ipcRenderer.on('ai-progress', (_e, p) => cb(p)),
   copy: text => ipcRenderer.invoke('copy', text),
