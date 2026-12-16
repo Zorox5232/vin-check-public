@@ -32,7 +32,8 @@ VIN Check can also search autoplius for you, by hand or once a day, even when th
   - **[Claude Code](https://claude.com/claude-code)**, installed and signed in (best results). It uses your Claude Pro or Max plan, or a pay-as-you-go Anthropic Console account. To sign in, open a terminal, run `claude` once and follow the steps.
   - **Google Gemini, free.** Make a key at [aistudio.google.com/apikey](https://aistudio.google.com/apikey) with a Google account and paste it in Settings. VIN Check picks the newest free Flash model. On the free plan:
     - The deep check can't search the web, so it works from what Gemini knows.
-    - There are daily limits. When you hit one, the next daily search retries.
+    - Answers take longer, from a few seconds to a few minutes, because Google queues free requests. When a model is busy or its daily quota runs out, VIN Check moves on to the next free Flash model.
+    - Daily limits are small (a few dozen requests per model). When every model has run out, the next daily search retries.
     - Google may use what you send (advert text and photos) to improve its products.
 
   Without either, the app still collects the data but gives no verdicts. The Notion updates that run through Claude's own Notion connection need Claude; with Gemini, use a Notion secret.

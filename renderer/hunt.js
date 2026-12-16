@@ -302,7 +302,7 @@ function warnings(c) {
 }
 
 // Errors that pass by themselves: the next daily scan tries again
-const TRANSIENT = /authenticate|oauth|limit|overloaded|timed? ?out|network|connection|ECONN|stopped|did not finish|5\d\d\b/i;
+const TRANSIENT = /authenticate|oauth|limit|overloaded|high demand|busy|timed? ?out|network|connection|ECONN|stopped|did not finish|5\d\d\b/i;
 
 // ---------- deep scans: the full check and the deep check, unattended, on the best new adverts
 async function deepBest(say, changes, batch) {

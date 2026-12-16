@@ -11,7 +11,11 @@ const PREFER = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3.5-flash', 'gem
 const RESEARCH = new Set(['deep', 'drift']);
 const keyFile = () => path.join(app.getPath('userData'), 'gemini.key');
 const ses = () => session.fromPartition('gemini-api');
-let model = '', noSearch = false;
+let model = '', noSearch = false, avail = [];
+// Each free model has its own daily quota; one that ran out is skipped until Google's day (Pacific time) turns over
+const spent = {};
+const pacificDay = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
+const fresh = m => spent[m] !== pacificDay();
 
 function geminiKey() { try { return safeStorage.decryptString(fs.readFileSync(keyFile())); } catch { return ''; } }
 function setGeminiKey(k) {
@@ -23,11 +27,12 @@ function setGeminiKey(k) {
   return true;
 }
 
-async function call(p, body, signal) {
+async function call(p, body, signal, ms = 0) {
   const key = geminiKey(); if (!key) throw new Error('No Gemini key saved: add one in the AI settings');
-  const r = await ses().fetch(API + p, { method: body ? 'POST' : 'GET', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal });
+  const r = await ses().fetch(API + p, { method: body ? 'POST' : 'GET', headers: { 'x-goog-api-key': key, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined, signal: ms ? AbortSignal.any([signal || new AbortController().signal, AbortSignal.timeout(ms)]) : signal });
   const j = await r.json().catch(() => ({}));
-  if (!r.ok) { const e = new Error(j.error?.message || 'Gemini error ' + r.status); e.status = r.status; e.retry = (j.error?.details || []).find(d => d.retryDelay)?.retryDelay; throw e; }
+  if (!r.ok) { const e = new Error(j.error?.message || 'Gemini error ' + r.status); e.status = r.status; e.retry = (j.error?.details || []).find(d => d.retryDelay)?.retryDelay;
+    e.quota = (j.error?.details || []).flatMap(d => d.violations || []).map(v => v.quotaId || '').join(','); throw e; }
   return j;
 }
 
@@ -36,7 +41,8 @@ async function pickModel(signal) {
   if (model) return model;
   const j = await call('models?pageSize=200', null, signal);
   const ok = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace(/^models\//, ''));
-  model = PREFER.find(m => ok.includes(m)) || ok.find(m => /flash/.test(m) && !/tts|live|image|audio|embed|transcribe|thinking-exp/.test(m)) || '';
+  avail = [...PREFER.filter(m => ok.includes(m)), ...ok.filter(m => /flash/.test(m) && !PREFER.includes(m) && !/tts|live|image|audio|embed|transcribe|thinking-exp/.test(m))];
+  model = avail.find(fresh) || avail[0] || '';
   if (!model) throw new Error('This Gemini key can\'t use any Flash model');
   return model;
 }
@@ -53,19 +59,22 @@ const parts = content => content.map(b => b.type === 'image' ? { inlineData: { m
 const wait = (ms, signal) => new Promise((res, rej) => { const t = setTimeout(res, ms); signal?.addEventListener('abort', () => { clearTimeout(t); rej(new Error('stopped')); }); });
 
 async function runGemini({ mode, system, schema, content }, minutes, effort, onProgress, signal) {
-  const m = await pickModel(signal);
+  let m = await pickModel(signal), busy = 0;
   const search = RESEARCH.has(mode) && !noSearch;
   const note = RESEARCH.has(mode) ? (search ? ' You may use Google Search; never search for or repeat personal data.' : ' You can\'t search the web here: answer from what you know about this car and say plainly where you are unsure.') : '';
   let body = {
     systemInstruction: { parts: [{ text: system + note + ' Answer only with JSON that matches the given schema.' }] },
     contents: [{ role: 'user', parts: parts(content) }],
-    generationConfig: { responseMimeType: 'application/json', responseJsonSchema: cleanSchema(schema), thinkingConfig: { thinkingLevel: effort === 'high' ? 'HIGH' : 'MEDIUM' } },
+    generationConfig: { responseMimeType: 'application/json', responseJsonSchema: cleanSchema(schema), thinkingConfig: { thinkingLevel: mode === 'ping' ? 'LOW' : effort === 'high' ? 'HIGH' : 'MEDIUM' } },
     ...(search ? { tools: [{ googleSearch: {} }] } : {}),
   };
   onProgress?.('Gemini (' + m + ')…');
   for (let attempt = 0; ; attempt++) {
     try {
-      const j = await call('models/' + m + ':generateContent', body, signal);
+      // One request that hangs on a busy free model is given up after a few minutes and counted as busy
+      let j;
+      try { j = await call('models/' + m + ':generateContent', body, signal, (RESEARCH.has(mode) ? 6 : 3) * 60000); }
+      catch (x) { if (x.name === 'TimeoutError' && !signal?.aborted) { x.status = 503; x.message = 'Gemini didn\'t answer in time'; } throw x; }
       const c = j.candidates?.[0];
       const q = c?.groundingMetadata?.webSearchQueries; if (q?.length) onProgress?.('Searched: ' + q.slice(0, 3).join('; ').slice(0, 120));
       if (!c || /SAFETY|BLOCKLIST|PROHIBITED|RECITATION/.test(c.finishReason || '') && !c.content) throw new Error('Gemini declined to answer (' + (c?.finishReason || j.promptFeedback?.blockReason || 'blocked') + ')');
@@ -75,6 +84,8 @@ async function runGemini({ mode, system, schema, content }, minutes, effort, onP
       if (signal?.aborted) throw new Error('stopped');
       const msg = String(e.message || '');
       // Free keys have no Google Search, and older models no thinking levels: drop what was refused and ask again
+      // The free tier has no Google Search: Google answers with an error, or with a quota of 0 (429)
+      if (body.tools && (e.status === 429 || (e.status === 400 || e.status === 403) && /search|ground|tool/i.test(msg))) { noSearch = true; delete body.tools; body.systemInstruction.parts[0].text = system + ' You can\'t search the web here: answer from what you know about this car and say plainly where you are unsure. Answer only with JSON that matches the given schema.'; onProgress?.('Gemini: no Google Search on this key, answering from what it knows…'); continue; }
       if (e.status === 400 || e.status === 403) {
         if (body.tools && /search|ground|tool/i.test(msg)) { noSearch = true; delete body.tools; body.systemInstruction.parts[0].text = system + ' You can\'t search the web here: answer from what you know about this car and say plainly where you are unsure. Answer only with JSON that matches the given schema.'; continue; }
         if (body.generationConfig.thinkingConfig && /thinking/i.test(msg)) { delete body.generationConfig.thinkingConfig; continue; }
@@ -82,11 +93,18 @@ async function runGemini({ mode, system, schema, content }, minutes, effort, onP
       }
       if (e.status === 404 && model) { model = ''; if (attempt < 2) return runGemini({ mode, system, schema, content }, minutes, effort, onProgress, signal); }
       if (e.status === 429) {
-        const s = parseFloat(e.retry) || 0;
-        if (attempt < 3 && s && s <= 90) { onProgress?.('Gemini free limit: waiting ' + Math.ceil(s) + ' s…'); await wait(s * 1000 + 500, signal); continue; }
-        throw new Error('Gemini usage limit reached (free plan): try again later' + (/day/i.test(msg) ? ', after midnight Pacific time' : ''));
+        const daily = e.quota ? /PerDay/i.test(e.quota) : /per ?day|daily/i.test(msg), s = parseFloat(e.retry) || (daily ? 0 : 60);
+        if (daily) { spent[m] = pacificDay(); const next = avail.find(x => x !== m && fresh(x)); if (next) { m = next; if (model && !fresh(model)) model = next; onProgress?.('Gemini: today\'s free quota used up, switching to ' + m + '…'); continue; } }
+        if (attempt < 4 && !daily && s <= 90) { onProgress?.('Gemini free plan: too many requests this minute, waiting ' + Math.ceil(s) + ' s…'); await wait(s * 1000 + 500, signal); continue; }
+        throw new Error('Gemini usage limit reached (free plan)' + (daily ? ' for today: it resets at midnight Pacific time' : ': try again later') + ' (' + msg.slice(0, 120) + ')');
       }
-      if ((e.status === 500 || e.status === 503) && attempt < 2) { await wait(5000 * (attempt + 1), signal); continue; }
+      // Free models are often busy ("high demand"): wait a little, then try the next free Flash model
+      if ((e.status === 500 || e.status === 503) && attempt < 6) {
+        busy++;
+        const next = avail[avail.indexOf(m) + 1];
+        if (busy >= 2 && next) { m = next; busy = 0; onProgress?.('Gemini busy, trying ' + m + '…'); continue; }
+        onProgress?.('Gemini busy, retrying…'); await wait(8000 * busy, signal); continue;
+      }
       throw new Error('Gemini: ' + msg.slice(0, 300));
     }
   }

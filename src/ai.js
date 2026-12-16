@@ -52,14 +52,15 @@ async function runAI(job, onProgress) {
   if (aiConfig().engine === 'gemini') {
     if (m.notion) throw new Error('Notion updates through the AI need Claude: add a Notion secret instead');
     const ac = new AbortController(); aborts.add(ac);
-    const timer = setTimeout(() => ac.abort(), m.minutes * 60000);
+    // The free plan queues requests: answers take from seconds to minutes, so Gemini gets three times as long
+    const timer = setTimeout(() => ac.abort(), m.minutes * 3 * 60000);
     try {
       const out = await runGemini(job, m.minutes, m.effort, onProgress, ac.signal);
       Object.assign(health, { signin: null, at: new Date().toISOString() });
       return out;
     } catch (e) {
       if (/API key not valid|API_KEY_INVALID|PERMISSION_DENIED|No Gemini key/i.test(e.message)) Object.assign(health, { signin: { state: 'expired' }, at: new Date().toISOString() });
-      if (ac.signal.aborted && !ac.stopped) throw new Error('Gemini took longer than ' + m.minutes + ' minutes');
+      if (ac.signal.aborted && !ac.stopped) throw new Error('Gemini took longer than ' + m.minutes * 3 + ' minutes');
       throw e;
     } finally { clearTimeout(timer); aborts.delete(ac); }
   }
