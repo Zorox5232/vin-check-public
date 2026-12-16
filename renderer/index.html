@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data:">
+<title>VIN Check</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<dialog id="setup" class="setup">
+<h2>Welcome to VIN Check</h2>
+<p class="mute">It checks a used car from its VIN or an autoplius.lt advert, and can search for cars for you every day. A few things first; you can change them later at the top of the app.</p>
+<div class="grid2">
+<label>Budget with repairs, €<input id="s-budget" type="number" min="0" step="100"></label>
+<label>Km a year<input id="s-kmy" type="number" min="0" step="1000"></label>
+<label class="src">What the car is for<input id="s-use" maxlength="120" placeholder="e.g. Daily driving, family trips, learning to drift"></label>
+<label>Petrol, €/l<input id="s-fuel" type="number" min="0" step="0.01"></label>
+<label class="src">Towns for the car search (empty = all of Lithuania)<input id="s-towns" placeholder="e.g. Kaunas, Kauno r., Jonava"></label>
+</div>
+<p id="s-claude" class="mute"></p>
+<p class="mute">Optional, later: log in to autoplius in the app's site viewer to read VINs from adverts, and connect Notion in Car search.</p>
+<button class="btn" type="button" id="s-go">Start</button>
+</dialog>
+<div id="alerts" role="alert" hidden></div>
+<main id="main">
+<header class="top"><div class="wrap">
+<h1>VIN check</h1>
+<form id="f" autocomplete="off">
+<input id="vin" spellcheck="false" aria-label="VIN or autoplius listing link" placeholder="VIN or autoplius link">
+<button class="btn" type="submit">Check</button>
+<button class="btn alt" type="button" id="copy">Copy VIN</button>
+<button class="btn alt" type="button" id="huntbtn">Car search</button>
+</form>
+<div id="msg" role="status"></div>
+<div id="recent"></div>
+<button type="button" id="cmpbtn" hidden>Compare checked cars</button>
+<div id="cmpsec" hidden></div>
+</div></header>
+
+<section id="hunt" hidden><div class="wrap">
+<h2>Car search</h2>
+<p id="h-status" class="mute" role="status"></p>
+<div class="go"><button class="btn big" type="button" id="h-run">Search now</button><button class="btn alt big" type="button" id="h-deep">Deep-scan the best now</button>
+<label>Deep scans a night<input id="h-deepn" type="number" min="0" max="5" step="1"></label></div>
+<p class="mute">Every night VIN Check runs your searches, quick-checks the 5 most promising new adverts, then runs the full check and the deep check on the best of those 5 by score (about 30–40 minutes each). Search now does the same. Steps that need a person, like robot checks, are skipped.</p>
+<h3>Your searches</h3>
+<div id="h-searches"></div>
+<button class="btn alt" type="button" id="h-add">Add a search</button>
+<label class="chk"><input type="checkbox" id="h-night"> Search once a day, even when the app is closed: at 03:30, or when you first log in that day if the PC was off <span id="h-nightmsg" class="mute"></span></label>
+<div class="nrow"><label class="src">Notion page link<input id="h-npage" type="url" spellcheck="false" placeholder="https://www.notion.so/…"></label><label class="src">Notion secret (an internal connection, shared with that page)<input id="h-secret" type="password" autocomplete="off" spellcheck="false" placeholder="ntn_…"></label><button class="btn alt" type="button" id="h-save">Save</button><span id="h-nmsg" class="mute"></span></div>
+<h3>Watching</h3><div id="h-watch" class="cards"></div>
+<h3>Shortlist</h3><div id="h-short" class="cards"></div>
+<h3>Other matches</h3><div id="h-other" class="cards"></div>
+</div></section>
+
+<div id="empty"><div class="wrap">
+<h2>Check a used car before you pay</h2>
+<p>Type the 17-character VIN, or paste an autoplius listing link. You get a decode and a full check: history, likely faults, repair costs, a verdict and what to offer. Your answers are saved for each car.</p>
+</div></div>
+
+<div id="car" hidden>
+<section class="verdict"><div class="wrap">
+<div class="vrow"><div id="vtitle"></div><div class="bar" id="vbar"></div><div id="vcount" class="mute"></div></div>
+<ul id="vprob"></ul>
+<div class="go"><button class="btn big" type="button" id="all">Check everything</button><button class="btn alt big" type="button" id="stop" hidden>Stop</button>
+<label>Budget with repairs, €<input id="budget" type="number" min="0" step="100"></label>
+<label class="src">What it's for<input id="use" maxlength="120"></label>
+<label>Km a year<input id="kmy" type="number" min="0" step="1000"></label>
+<label>Petrol, €/l<input id="fuelp" type="number" min="0" step="0.01"></label></div>
+<ol id="steps" hidden></ol>
+</div></section>
+
+<section class="rep" id="rep" hidden><div class="wrap" id="repin"></div></section>
+
+<section class="dec"><div class="wrap">
+<h2>Decode</h2>
+<div id="dec"></div>
+</div></section>
+
+<section class="checks"><div class="wrap">
+<h2>Checks</h2>
+<p class="mute intro">Sites open next to the checks. If one asks whether you're human, answer it there. Where a site has its own search box, the VIN is copied for you to paste.</p>
+<div id="cks"></div>
+</div></section>
+
+<footer class="foot"><div class="wrap">
+<p class="mute">No free source shows everything. A clean result means nothing was reported, not that nothing happened. Mileage history and damage photos are only in the paid reports, and only an inspection shows the car's condition today.</p>
+</div></footer>
+</div>
+</main>
+
+<aside id="side" hidden aria-label="Site">
+<div class="bar2">
+<button type="button" class="ic" id="s-back" aria-label="Back" title="Back"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></svg></button>
+<button type="button" class="ic" id="s-reload" aria-label="Reload" title="Reload"><svg viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2-5l2 2M19 4v5h-5"/></svg></button>
+<div class="adr"><b id="s-title"></b><span id="s-host"></span></div>
+<button type="button" class="tx pri" id="s-import" hidden>Import listing</button>
+<button type="button" class="tx pri" id="s-read" hidden>Read report</button>
+<button type="button" class="tx" id="s-copy">Copy VIN</button>
+<button type="button" class="tx" id="s-ext">Open in browser</button>
+<button type="button" class="ic" id="s-close" aria-label="Close site" title="Close site"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+</div>
+<div id="s-load" hidden></div>
+<div id="s-note" role="status" hidden></div>
+<div id="s-step" hidden><span id="s-ask" role="status"></span><button type="button" id="s-out" hidden>Open in browser</button><button type="button" id="s-paste" hidden>Paste answer</button><button type="button" id="s-next">Next</button><button type="button" id="s-skip">Skip</button></div>
+<div id="view"></div>
+</aside>
+<script src="faults.js"></script>
+<script src="app.js"></script>
+<script src="auto.js"></script>
+<script src="models.js"></script>
+<script src="hunt.js"></script>
+<script src="selftest.js"></script>
+</body>
+</html>

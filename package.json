@@ -1,0 +1,53 @@
+{
+  "name": "vin-check",
+  "productName": "VIN Check",
+  "version": "1.6.1",
+  "description": "Checks a used car by VIN before you buy it.",
+  "author": "Zorox5232",
+  "license": "MIT",
+  "main": "src/main.js",
+  "private": true,
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win nsis",
+    "test": "node tests/clash.js && electron . --selftest"
+  },
+  "build": {
+    "appId": "zorox.vincheck",
+    "productName": "VIN Check",
+    "files": [
+      "src/**/*",
+      "renderer/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "assets/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "VIN Check",
+      "runAfterFinish": true
+    }
+  },
+  "devDependencies": {
+    "@fontsource-variable/hanken-grotesk": "^5.3.1",
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0"
+  }
+}

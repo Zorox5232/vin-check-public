@@ -1,0 +1,93 @@
+// Runs the user's own Claude Code for the AI checks. It gets text and pictures on stdin and returns JSON.
+// Listings and web pages are untrusted, so it never gets file or command tools; only the deep check may search the web.
+const { spawn, execFile } = require('child_process');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const MODES = {
+  plate: { minutes: 3, tools: '' },
+  quick: { minutes: 10, tools: '' },
+  report: { minutes: 8, tools: '' },
+  deep: { minutes: 25, tools: 'WebSearch,WebFetch', effort: 'high' },
+  screen: { minutes: 5, tools: '' },
+  years: { minutes: 4, tools: '' },
+  // A tiny run at the start of each night: finds an expired or expiring Claude sign-in early
+  ping: { minutes: 2, tools: '', model: 'haiku' },
+  drift: { minutes: 20, tools: 'WebSearch,WebFetch', effort: 'high' },
+  // Writes to the user's Notion through Claude's own Notion connection, so VIN Check needs no Notion secret
+  notion: { minutes: 10, notion: true },
+};
+// Claude's connectors load on demand (ToolSearch), which an explicit --tools list turns off, so built-in tools are blocked by name instead
+const NOTION_TOOLS = ['fetch', 'search', 'query-data-sources', 'create-pages', 'update-page'].map(t => 'mcp__claude_ai_Notion__notion-' + t).join(',');
+const BLOCKED = 'Bash,PowerShell,Read,Write,Edit,MultiEdit,Glob,Grep,LS,WebFetch,WebSearch,NotebookEdit,NotebookRead,Task,Agent,TodoWrite,Skill,SlashCommand,KillShell,BashOutput,ExitPlanMode,' +
+  'CronCreate,CronDelete,CronList,DesignSync,EnterWorktree,ExitWorktree,ListAgents,PushNotification,RemoteTrigger,ReportFindings,ScheduleWakeup,SendMessage';
+const running = new Set();
+// The Claude sign-in as the last runs saw it: null (fine), expiring (with dates) or expired
+const health = { signin: null, at: '' };
+const AUTH_FAIL = /failed to authenticate|oauth session expired|claude auth login|not logged in|invalid api key|please run \/login|authentication_error/i;
+
+async function findClaude() {
+  const own = path.join(os.homedir(), '.local', 'bin', 'claude.exe');
+  if (fs.existsSync(own)) return own;
+  return new Promise(res => execFile('where.exe', ['claude.exe'], { windowsHide: true }, (e, out) => res(e ? '' : out.split(/\r?\n/)[0].trim())));
+}
+
+async function runAI({ mode, system, schema, content }, onProgress) {
+  const m = MODES[mode];
+  if (!m) throw new Error('unknown check');
+  const exe = await findClaude();
+  if (!exe) throw new Error('Claude Code isn\'t installed on this PC');
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|ANTHROPIC|ELECTRON)/i.test(k)));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'vincheck-'));
+  const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', m.model || 'sonnet',
+    ...(m.notion ? ['--disallowedTools', BLOCKED, '--allowedTools', NOTION_TOOLS] : ['--tools', m.tools, '--strict-mcp-config']),
+    '--setting-sources', '', '--disable-slash-commands', '--no-session-persistence',
+    // The Notion mode keeps Claude's own prompt, which lists the on-demand connector tools
+    m.notion ? '--append-system-prompt' : '--system-prompt', m.notion ? 'The Notion tools load on demand: before anything else, call ToolSearch with the query "select:' + NOTION_TOOLS + '" to load them. ' + system : system, '--json-schema', JSON.stringify(schema)];
+  if (m.tools) args.push('--allowedTools', m.tools);
+  if (m.effort) args.push('--effort', m.effort);
+  return new Promise((resolve, reject) => {
+    const p = spawn(exe, args, { env, cwd, windowsHide: true });
+    running.add(p);
+    let buf = '', err = '', result = null, timedOut = false;
+    const timer = setTimeout(() => { timedOut = true; p.kill(); }, m.minutes * 60000);
+    p.stdout.setEncoding('utf8');
+    p.stdout.on('data', d => {
+      buf += d;
+      let i;
+      while ((i = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+        let j; try { j = JSON.parse(line); } catch { continue; }
+        if (j.type === 'result') result = j;
+        if (j.type === 'assistant') for (const b of j.message?.content || []) {
+          if (b.type === 'tool_use' && b.name === 'WebSearch') onProgress('Searching: ' + String(b.input?.query || '').slice(0, 120));
+          if (b.type === 'tool_use' && b.name === 'WebFetch') { try { onProgress('Reading: ' + new URL(b.input.url).hostname); } catch {} }
+        }
+      }
+    });
+    p.stderr.on('data', d => {
+      err = (err + d).slice(-500);
+      const w = String(d).match(/sign-in ends between (\d{4}-\d\d-\d\d) and (\d{4}-\d\d-\d\d)/);
+      if (w) p.expiring = { state: 'expiring', from: w[1], to: w[2] };
+    });
+    p.on('error', e => { err = e.message; });
+    p.stdin.on('error', () => {});
+    p.on('close', () => {
+      clearTimeout(timer); running.delete(p);
+      fs.rm(cwd, { recursive: true, force: true }, () => {});
+      if (p.stopped) return reject(new Error('stopped'));
+      const said = err + ' ' + String(result?.result || '');
+      if (AUTH_FAIL.test(said) && (!result || result.is_error)) Object.assign(health, { signin: { state: 'expired' }, at: new Date().toISOString() });
+      else if (result && !result.is_error) Object.assign(health, { signin: p.expiring || null, at: new Date().toISOString() });
+      if (timedOut) return reject(new Error('Claude took longer than ' + m.minutes + ' minutes'));
+      if (!result) return reject(new Error(err.trim() || 'Claude Code closed without an answer'));
+      if (result.is_error) return reject(new Error(String(result.result || 'Claude returned an error').slice(0, 300)));
+      try { resolve(result.structured_output || JSON.parse(result.result)); }
+      catch { reject(new Error('Claude\'s answer wasn\'t readable')); }
+    });
+    p.stdin.end(JSON.stringify({ type: 'user', message: { role: 'user', content } }) + '\n');
+  });
+}
+function stopAI() { for (const p of running) { p.stopped = true; p.kill(); } }
+module.exports = { runAI, stopAI, aiHealth: () => health };
