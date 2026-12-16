@@ -17,7 +17,7 @@ function geminiKey() { try { return safeStorage.decryptString(fs.readFileSync(ke
 function setGeminiKey(k) {
   k = String(k || '').trim();
   if (!k) { fs.rmSync(keyFile(), { force: true }); model = ''; return false; }
-  if (!/^[\w-]{20,80}$/.test(k)) throw new Error('That doesn\'t look like a Gemini API key');
+  if (!/^[\w.-]{20,200}$/.test(k)) throw new Error('That doesn\'t look like a Gemini API key');
   if (!safeStorage.isEncryptionAvailable()) throw new Error('Windows can\'t encrypt the key here');
   fs.writeFileSync(keyFile(), safeStorage.encryptString(k)); model = ''; noSearch = false;
   return true;
