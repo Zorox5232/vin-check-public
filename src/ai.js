@@ -5,7 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { app } = require('electron');
-const { runGemini, geminiKey, setGeminiKey, geminiModel } = require('./gemini');
+const { runGemini, geminiKey, setGeminiKey, geminiModel, geminiUsage } = require('./gemini');
 
 // Which AI does the checks: the user's Claude Code (default) or Gemini with the user's own key (free tier works)
 const cfgFile = () => path.join(app.getPath('userData'), 'ai.json');
@@ -17,6 +17,34 @@ function setAiConfig({ engine, key } = {}) {
   return aiConfig();
 }
 const aborts = new Set();
+
+// Claude's plan limits aren't published to apps, so VIN Check keeps its own log: each run's mode and cost
+// (Claude Code reports a cost even on Pro and Max, in API dollars), and what had been used when a limit was hit
+const logFile = () => path.join(app.getPath('userData'), 'claude-usage.json');
+let log = null;
+function claudeLog() {
+  if (!log) try { log = JSON.parse(fs.readFileSync(logFile(), 'utf8')); } catch { log = {}; }
+  log.runs = (log.runs || []).filter(r => r.t > Date.now() - 7 * 864e5); return log;
+}
+const saveLog = () => { try { fs.writeFileSync(logFile(), JSON.stringify(log)); } catch {} };
+const H5 = 5 * 3600e3;
+function logRun(mode, cost) { claudeLog().runs.push({ t: Date.now(), mode, cost: +cost || 0 }); saveLog(); }
+function logLimit() {
+  const l = claudeLog(), w = l.runs.filter(r => r.t > Date.now() - H5);
+  if (w.length) { l.limit = { at: new Date().toISOString(), runs: w.length, cost: w.reduce((s, r) => s + r.cost, 0) }; saveLog(); }
+}
+async function aiUsage() {
+  const l = claudeLog(), now = Date.now(), w = l.runs.filter(r => r.t > now - H5), day = new Date().toDateString();
+  const avg = {};
+  for (const r of l.runs) if (r.cost) (avg[r.mode] = avg[r.mode] || []).push(r.cost);
+  for (const k in avg) avg[k] = avg[k].reduce((s, x) => s + x, 0) / avg[k].length;
+  return {
+    engine: aiConfig().engine,
+    claude: { runs5h: w.length, cost5h: w.reduce((s, r) => s + r.cost, 0), today: l.runs.filter(r => new Date(r.t).toDateString() === day).length, avg, limit: l.limit || null },
+    gemini: await geminiUsage(),
+  };
+}
+
 
 const MODES = {
   plate: { minutes: 3, tools: '' },
@@ -51,6 +79,7 @@ async function runAI(job, onProgress) {
   if (!m) throw new Error('unknown check');
   if (aiConfig().engine === 'gemini') {
     if (m.notion) throw new Error('Notion updates through the AI need Claude: add a Notion secret instead');
+    if (job.mode === 'deep') throw new Error('The deep check needs Claude (a Claude Pro or Max plan): it searches the web, which the free Gemini plan can\'t');
     const ac = new AbortController(); aborts.add(ac);
     // The free plan queues requests: answers take from seconds to minutes, so Gemini gets three times as long
     const timer = setTimeout(() => ac.abort(), m.minutes * 3 * 60000);
@@ -64,7 +93,8 @@ async function runAI(job, onProgress) {
       throw e;
     } finally { clearTimeout(timer); aborts.delete(ac); }
   }
-  return runClaude(job, m, onProgress);
+  try { const out = await runClaude(job, m, onProgress); return out; }
+  catch (e) { if (/usage limit|limit reached|rate limit|hit your limit/i.test(e.message)) logLimit(); throw e; }
 }
 
 async function runClaude({ mode, system, schema, content }, m, onProgress) {
@@ -115,6 +145,7 @@ async function runClaude({ mode, system, schema, content }, m, onProgress) {
       if (timedOut) return reject(new Error('Claude took longer than ' + m.minutes + ' minutes'));
       if (!result) return reject(new Error(err.trim() || 'Claude Code closed without an answer'));
       if (result.is_error) return reject(new Error(String(result.result || 'Claude returned an error').slice(0, 300)));
+      logRun(mode, result.total_cost_usd);
       try { resolve(result.structured_output || JSON.parse(result.result)); }
       catch { reject(new Error('Claude\'s answer wasn\'t readable')); }
     });
@@ -122,4 +153,4 @@ async function runClaude({ mode, system, schema, content }, m, onProgress) {
   });
 }
 function stopAI() { for (const p of running) { p.stopped = true; p.kill(); } for (const a of aborts) { a.stopped = true; a.abort(); } }
-module.exports = { runAI, stopAI, aiHealth: () => ({ ...health, engine: aiConfig().engine }), aiConfig, setAiConfig };
+module.exports = { runAI, stopAI, aiHealth: () => ({ ...health, engine: aiConfig().engine }), aiConfig, setAiConfig, aiUsage };

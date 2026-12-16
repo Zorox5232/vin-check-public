@@ -2,7 +2,7 @@ const { app, BrowserWindow, WebContentsView, ipcMain, session, shell, clipboard,
 const { execFile } = require('child_process');
 const path = require('path');
 const fs = require('fs');
-const { runAI, stopAI, aiHealth, aiConfig, setAiConfig } = require('./ai');
+const { runAI, stopAI, aiHealth, aiConfig, setAiConfig, aiUsage } = require('./ai');
 const fillScript = require('./fill');
 
 // A separate profile for tests, so they never touch the real data.
@@ -130,6 +130,7 @@ handle('ai', safe(job => runAI(job, t => win?.webContents.send('ai-progress', { 
 handle('ai-stop', stopAI);
 handle('ai-health', () => aiHealth());
 handle('ai-config', () => aiConfig());
+handle('ai-usage', () => aiUsage());
 handle('ai-config-set', safe(async c => setAiConfig({ engine: c?.engine, key: typeof c?.key === 'string' ? c.key : undefined })));
 // The viewing pack: our own HTML printed to a PDF in Documents\VIN Check, in a window that runs no scripts
 const PACKS = () => path.join(app.getPath('documents'), 'VIN Check');

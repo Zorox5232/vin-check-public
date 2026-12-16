@@ -13,9 +13,32 @@ const keyFile = () => path.join(app.getPath('userData'), 'gemini.key');
 const ses = () => session.fromPartition('gemini-api');
 let model = '', noSearch = false, avail = [];
 // Each free model has its own daily quota; one that ran out is skipped until Google's day (Pacific time) turns over
-const spent = {};
 const pacificDay = () => new Date().toLocaleDateString('en-CA', { timeZone: 'America/Los_Angeles' });
-const fresh = m => spent[m] !== pacificDay();
+// Requests per model today, and each model's daily limit as learned the first time it ran out (free plan: about 20)
+const DEFAULT_LIMIT = 20;
+const useFile = () => path.join(app.getPath('userData'), 'gemini-usage.json');
+let use = null;
+function useNow() {
+  if (!use) try { use = JSON.parse(fs.readFileSync(useFile(), 'utf8')); } catch { use = {}; }
+  if (use.day !== pacificDay()) use = { day: pacificDay(), used: {}, spent: {}, limit: use.limit || {} };
+  return use;
+}
+const saveUse = () => { try { fs.writeFileSync(useFile(), JSON.stringify(use)); } catch {} };
+const fresh = m => !useNow().spent[m];
+function countUse(m) { const u = useNow(); u.used[m] = (u.used[m] || 0) + 1; saveUse(); }
+function markSpent(m) { const u = useNow(); u.spent[m] = 1; if (u.used[m]) u.limit[m] = Math.max(u.limit[m] || 0, u.used[m]); else u.limit[m] = u.limit[m] || 0; saveUse(); }
+// What's left today on the free models, and when Google's day turns over (midnight Pacific time)
+async function geminiUsage() {
+  if (!geminiKey()) return null;
+  try { await pickModel(); } catch {}
+  const u = useNow(), models = (avail.length ? avail : PREFER).slice(0, 3).map(m => {
+    const limit = u.limit[m] ?? DEFAULT_LIMIT, used = u.used[m] || 0;
+    return { model: m, used, limit, learned: u.limit[m] != null, left: u.spent[m] ? 0 : Math.max(0, limit - used) };
+  });
+  const now = new Date(), la = new Date(now.toLocaleString('en-US', { timeZone: 'America/Los_Angeles' }));
+  const resetAt = new Date(now.getTime() + ((24 - la.getHours()) * 3600 - la.getMinutes() * 60 - la.getSeconds()) * 1000);
+  return { models, left: models.reduce((s, x) => s + x.left, 0), used: models.reduce((s, x) => s + x.used, 0), resetAt: resetAt.toISOString() };
+}
 
 function geminiKey() { try { return safeStorage.decryptString(fs.readFileSync(keyFile())); } catch { return ''; } }
 function setGeminiKey(k) {
@@ -75,6 +98,7 @@ async function runGemini({ mode, system, schema, content }, minutes, effort, onP
       let j;
       try { j = await call('models/' + m + ':generateContent', body, signal, (RESEARCH.has(mode) ? 6 : 3) * 60000); }
       catch (x) { if (x.name === 'TimeoutError' && !signal?.aborted) { x.status = 503; x.message = 'Gemini didn\'t answer in time'; } throw x; }
+      countUse(m);
       const c = j.candidates?.[0];
       const q = c?.groundingMetadata?.webSearchQueries; if (q?.length) onProgress?.('Searched: ' + q.slice(0, 3).join('; ').slice(0, 120));
       if (!c || /SAFETY|BLOCKLIST|PROHIBITED|RECITATION/.test(c.finishReason || '') && !c.content) throw new Error('Gemini declined to answer (' + (c?.finishReason || j.promptFeedback?.blockReason || 'blocked') + ')');
@@ -94,7 +118,7 @@ async function runGemini({ mode, system, schema, content }, minutes, effort, onP
       if (e.status === 404 && model) { model = ''; if (attempt < 2) return runGemini({ mode, system, schema, content }, minutes, effort, onProgress, signal); }
       if (e.status === 429) {
         const daily = e.quota ? /PerDay/i.test(e.quota) : /per ?day|daily/i.test(msg), s = parseFloat(e.retry) || (daily ? 0 : 60);
-        if (daily) { spent[m] = pacificDay(); const next = avail.find(x => x !== m && fresh(x)); if (next) { m = next; if (model && !fresh(model)) model = next; onProgress?.('Gemini: today\'s free quota used up, switching to ' + m + '…'); continue; } }
+        if (daily) { markSpent(m); const next = avail.find(x => x !== m && fresh(x)); if (next) { m = next; if (model && !fresh(model)) model = next; onProgress?.('Gemini: today\'s free quota used up, switching to ' + m + '…'); continue; } }
         if (attempt < 4 && !daily && s <= 90) { onProgress?.('Gemini free plan: too many requests this minute, waiting ' + Math.ceil(s) + ' s…'); await wait(s * 1000 + 500, signal); continue; }
         throw new Error('Gemini usage limit reached (free plan)' + (daily ? ' for today: it resets at midnight Pacific time' : ': try again later') + ' (' + msg.slice(0, 120) + ')');
       }
@@ -109,4 +133,4 @@ async function runGemini({ mode, system, schema, content }, minutes, effort, onP
     }
   }
 }
-module.exports = { runGemini, geminiKey, setGeminiKey, geminiModel: () => model };
+module.exports = { runGemini, geminiKey, setGeminiKey, geminiModel: () => model, geminiUsage };

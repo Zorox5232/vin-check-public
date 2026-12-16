@@ -280,3 +280,5 @@ button:disabled{opacity:.4;cursor:default}
 .setup #s-gem { display: flex; gap: 8px; align-items: flex-end; }
 .setup #s-gem[hidden] { display: none; }
 .setup #s-gem .src { flex: 1; }
+.usage { font-size: 13px; line-height: 1.5; margin: 8px 0; padding: 10px 12px; border-radius: 10px; background: var(--surf, #1b1e24); }
+.usage:empty { display: none; }

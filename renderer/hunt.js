@@ -197,7 +197,7 @@ async function runHunt(manual, mode = manual ? 'search' : 'all') {
     for (const [id, c] of Object.entries(hunt.seen)) if (c.last < old) delete hunt.seen[id];
     hunt.last = new Date().toLocaleString('lt-LT'); saveHunt();
     }
-    if (hunt.deepN > 0) {
+    if (hunt.deepN > 0 && aiEngine === 'claude') {
       if (manual && mode === 'search' && fresh.some(c => c.screen)) showHunt(false);
       deep = await deepBest(say, changes, mode === 'deep' ? null : fresh);
       if (manual && mode === 'search') showHunt(true);
@@ -607,7 +607,7 @@ function huntCard(c, w) {
 function drawHunt() {
   if (!$('hunt') || $('hunt').hidden) return;
   $('h-status').textContent = hunting ? hunt.status : hunt.status || 'No search yet. Press Search now, or wait for the nightly search.';
-  $('h-run').disabled = $('h-deep').disabled = hunting; $('h-run').textContent = hunting ? 'Working…' : 'Search now';
+  $('h-run').disabled = hunting; $('h-deep').disabled = hunting || aiEngine !== 'claude'; $('h-run').textContent = hunting ? 'Working…' : 'Search now';
   const recent = new Date(Date.now() - 14 * 864e5).toISOString().slice(0, 10);
   const all = Object.values(hunt.seen).filter(c => !c.hidden && c.last >= recent && wanted(c));
   const short = all.filter(c => c.screen).sort((a, b) => !!b.deep - !!a.deep || b.screen.score - a.screen.score), other = all.filter(c => !c.screen).sort((a, b) => rank(b) - rank(a)).slice(0, 30);
@@ -704,6 +704,10 @@ function migrateSearches() {
 }
 async function drawHuntSettings() {
   drawSearches(); $('h-deepn').value = hunt.deepN;
+  const claude = aiEngine === 'claude';
+  $('h-deep').disabled = $('h-deepn').disabled = !claude;
+  $('h-deep').title = claude ? '' : 'Deep scans need Claude (a Pro or Max plan): choose Claude Code in Settings';
+  drawUsage();
   loadTax().then(() => { migrateSearches(); drawSearches(); hunt.searches.forEach(refreshPicker); })
     .catch(e => $('h-searches').insertAdjacentHTML('afterbegin', '<p class="bad">Couldn\'t load the make list from autoplius: ' + esc(e.message) + '</p>'));
   const [t, n] = await Promise.all([vin.nightTask(), vin.notionHas()]);

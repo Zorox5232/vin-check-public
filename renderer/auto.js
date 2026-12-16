@@ -15,7 +15,37 @@ $('use').addEventListener('input', () => { profile.use = $('use').value; savePro
 
 // ---------- first run: what the user wants, and whether Claude Code is ready
 let aiEngine = 'claude';
-vin.aiConfig().then(c => { aiEngine = c.engine; });
+vin.aiConfig().then(c => { aiEngine = c.engine; }).catch(() => {});
+
+// ---------- how much AI is left: car checks today (Gemini) or in this 5-hour window (Claude)
+const SCAN_COST = { screen: 1, full: 3 }; // Gemini requests: a quick check is one, Check everything about three (plate, report)
+const hm = iso => new Date(iso).toLocaleTimeString('lt-LT', { hour: '2-digit', minute: '2-digit' });
+async function usageHtml() {
+  let u; try { u = await vin.aiUsage(); } catch { return ''; }
+  if (!u) return '';
+  if (u.engine === 'gemini') {
+    const g = u.gemini; if (!g) return 'Gemini: no key saved yet.';
+    const learned = g.models.every(m => m.learned);
+    return '<b>Gemini free plan today:</b> about <b>' + g.left + '</b> AI requests left (' + g.used + ' used), enough for about <b>' + Math.floor(g.left / SCAN_COST.screen) + ' quick checks</b> (the daily search does up to 5) or <b>' +
+      Math.floor(g.left / SCAN_COST.full) + ' full checks</b>. Resets at ' + hm(g.resetAt) + '. No deep checks on Gemini.' +
+      (learned ? '' : ' <span class="mute">Estimate: about ' + 20 + ' requests a day on each of ' + g.models.length + ' free models (' + g.models.map(m => m.model).join(', ') + '); VIN Check learns the real limits as they run out.</span>');
+  }
+  const c = u.claude, a = c.avg, full = (a.plate || 0) + (a.quick || 0), per = (cap, x) => x ? Math.max(0, Math.floor(cap / x)) : '?';
+  let s = '<b>Claude:</b> ' + c.runs5h + ' AI runs in the last 5 hours, ' + c.today + ' today. Claude\'s limits reset every 5 hours (up to about 4 windows a day, inside a weekly cap), and your Claude chats share them.';
+  if (c.limit?.cost) {
+    const left = Math.max(0, c.limit.cost - c.cost5h);
+    s += ' The limit was last reached at ' + hm(c.limit.at) + ' after ' + c.limit.runs + ' runs, so about <b>' + per(left, a.screen) + ' quick checks</b>, <b>' + per(left, full) + ' full checks</b> or <b>' + per(left, a.deep) + ' deep checks</b> are left in this window' +
+      ' (a full window holds about ' + per(c.limit.cost, a.screen) + ' quick, ' + per(c.limit.cost, full) + ' full or ' + per(c.limit.cost, a.deep) + ' deep checks).';
+  } else {
+    // Anthropic doesn't publish exact limits, so until one is hit this is a rough guide for the Pro plan
+    const k = a.deep && a.screen ? Math.max(3, Math.round(a.deep / a.screen)) : 10;
+    s += ' Rough guide for the <b>Pro</b> plan, per 5-hour window: about <b>10-40 quick checks</b> (the daily search uses up to 5), <b>5-20 full checks</b> or <b>' + Math.max(1, Math.floor(10 / k)) + '-' + Math.max(2, Math.floor(40 / k)) + ' deep checks</b>; Max plans get 5-20 times more.' +
+      ' <span class="mute">A deep check uses about ' + k + ' times as much as a quick check. Once you hit the limit, VIN Check counts what fitted and gives your real numbers.</span>';
+  }
+  return s;
+}
+let usageSeq = 0;
+async function drawUsage() { const n = ++usageSeq, h = await usageHtml(); if (n !== usageSeq) return; for (const id of ['s-usage', 'h-usage']) if ($(id)) $(id).innerHTML = h; }
 function testAI() {
   const gem = aiEngine === 'gemini';
   $('s-claude').textContent = gem ? 'Testing Gemini…' : 'Checking Claude Code…';
@@ -26,14 +56,15 @@ function testAI() {
         : '<b class="tag bad">Not ready</b> ' + esc(r.error || '') + '<br>' + (gem ? 'Make a free key at aistudio.google.com/apikey, paste it above and press Save and test.'
           : 'Install Claude Code (claude.com/claude-code), open a terminal, run <code>claude</code> once and sign in, then reopen VIN Check. Or pick Gemini above to use it free.') + ' Data is still collected without AI; the verdicts need it.';
     })
-    .catch(e => { $('s-claude').textContent = 'AI check failed: ' + e.message; });
+    .catch(e => { $('s-claude').textContent = 'AI check failed: ' + e.message; })
+    .finally(drawUsage);
 }
 function drawEngine() {
   document.querySelectorAll('[name=s-engine]').forEach(r => { r.checked = r.value === aiEngine; });
   $('s-gem').hidden = aiEngine !== 'gemini';
 }
 document.querySelectorAll('[name=s-engine]').forEach(r => r.addEventListener('change', async () => {
-  const c = await vin.aiConfigSet({ engine: r.value }); aiEngine = c.ok?.engine || r.value; drawEngine();
+  const c = await vin.aiConfigSet({ engine: r.value }); aiEngine = c.ok?.engine || r.value; drawEngine(); drawUsage(); if (typeof drawReport === 'function') drawReport();
   if (aiEngine === 'claude' || c.ok?.hasKey) testAI(); else $('s-claude').textContent = 'Paste your Gemini key, then press Save and test.';
 }));
 $('s-gsave').addEventListener('click', async () => {
@@ -47,7 +78,7 @@ async function openSettings() {
   if (typeof hunt !== 'undefined') $('s-towns').value = hunt.area || '';
   $('s-gkey').placeholder = c.hasKey ? 'Key saved (paste a new one to replace it)' : 'Paste your key';
   $('s-go').textContent = localStorage.getItem('setupDone') ? 'Save' : 'Start';
-  drawEngine(); d.showModal();
+  drawEngine(); d.showModal(); drawUsage();
   if (aiEngine === 'claude' || c.hasKey) testAI(); else $('s-claude').textContent = 'Paste your Gemini key, then press Save and test.';
 }
 $('setbtn').addEventListener('click', openSettings);
@@ -625,7 +656,8 @@ function drawReport() {
     (m?.n ? '<h3>Similar cars for sale</h3><ul class="list">' + m.ads.map(a => '<li>' + link(new URL(a.url, 'https://autoplius.lt').href, esc(a.t)) + ': <b>' + eur(a.price) + '</b></li>').join('') + '</ul>' : '') +
     (Object.keys(data.sites || {}).some(k => k.startsWith('page ')) ? '<h3>Pages that mention this VIN</h3><ul class="list">' + Object.entries(data.sites).filter(([k]) => k.startsWith('page ')).map(([k, s]) => '<li>' + link(s.u, esc(k.slice(5))) + '</li>').join('') + '</ul>' : '') +
     (data.deep?.notes?.length ? '<h3>From the deep check</h3>' + ul(data.deep.notes) : '') +
-    '<div class="foot2"><button class="btn alt" type="button" id="deep"' + (deepOn ? ' disabled' : '') + '>' + (deepOn ? 'Deep check running…' : data.deep ? 'Run deep check again' : 'Deep check') + '</button><span class="mute" id="deepmsg">' + esc(deepOn || 'Searches the web for this engine\'s faults and part prices. Takes 3 to 10 minutes.') + '</span></div>' +
+    (aiEngine !== 'claude' ? '<div class="foot2"><button class="btn alt" type="button" disabled>Deep check</button><span class="mute">Needs Claude (a Pro or Max plan): it searches the web for this engine\'s faults and part prices. Choose Claude Code in Settings.</span></div>' : '') +
+    (aiEngine !== 'claude' ? '' : '<div class="foot2"><button class="btn alt" type="button" id="deep"' + (deepOn ? ' disabled' : '') + '>' + (deepOn ? 'Deep check running…' : data.deep ? 'Run deep check again' : 'Deep check') + '</button><span class="mute" id="deepmsg">' + esc(deepOn || 'Searches the web for this engine\'s faults and part prices. Takes 3 to 10 minutes.') + '</span></div>') +
     '<div class="foot2"><button class="btn alt" type="button" id="drift"' + (driftOn ? ' disabled' : '') + '>' + (driftOn ? 'Drift plan running…' : data.drift ? 'Make the drift plan again' : 'Drift plan') + '</button><span class="mute" id="driftmsg">' + esc(driftOn || 'What this car needs to learn drifting, with prices. Takes 3 to 10 minutes.') + '</span></div>' +
     '<div class="foot2"><button class="btn alt" type="button" id="packbtn">Viewing pack (PDF)</button><span class="mute" id="packmsg">A printable pack to take to the car: what to check, what to ask, your offer and when to walk away.</span></div>' +
     (typeof watchOf === 'function' && /-\d+\.html/.test(data.decode?.url || '') ? '<div class="foot2"><button class="btn alt" type="button" id="watchrep">' + (watchOf(data.decode.url) ? 'Stop watching this advert' : 'Watch this advert') + '</button><span class="mute">Checks its price every night and tells you when it is sold or listed again.</span></div>' : '');
@@ -749,6 +781,7 @@ At most 10 items, cheapest workable option first. Costs in euros at Lithuanian o
 let deepOn = '';
 async function runDeep() {
   if (deepOn) return;
+  if (aiEngine !== 'claude') { if ($('deepmsg')) $('deepmsg').textContent = 'The deep check needs Claude (Pro or Max plan): choose Claude Code in Settings.'; return; }
   const v = cur; deepOn = 'Starting…'; drawReport();
   let err = '';
   try {
