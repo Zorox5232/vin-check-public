@@ -253,7 +253,7 @@ function ps(cmd) {
 async function nightTask(on) {
   if (!app.isPackaged) throw new Error('Only the installed app can search at night.');
   const exe = process.execPath.replace(/'/g, "''");
-  if (on === true) await ps(`$a = New-ScheduledTaskAction -Execute '${exe}' -Argument '--night'; $t = @((New-ScheduledTaskTrigger -Daily -At 03:30), (New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\\$env:USERNAME")); $t[1].Delay = 'PT3M'; $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 2); Register-ScheduledTask -TaskName '${TASK}' -Description 'Searches autoplius for cars and checks watched adverts' -Action $a -Trigger $t -Settings $s -Force | Out-Null`);
+  if (on === true) await ps(`$a = New-ScheduledTaskAction -Execute '${exe}' -Argument '--night'; $t = @((New-ScheduledTaskTrigger -Daily -At 03:30), (New-ScheduledTaskTrigger -AtLogOn -User "$env:USERDOMAIN\\$env:USERNAME")); $t[1].Delay = 'PT3M'; $s = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Hours 4); Register-ScheduledTask -TaskName '${TASK}' -Description 'Searches autoplius for cars and checks watched adverts' -Action $a -Trigger $t -Settings $s -Force | Out-Null`);
   if (on === false) await ps(`Unregister-ScheduledTask -TaskName '${TASK}' -Confirm:$false -ErrorAction SilentlyContinue`);
   return (await ps(`if (Get-ScheduledTask -TaskName '${TASK}' -ErrorAction SilentlyContinue) { 'yes' }`)) === 'yes';
 }
