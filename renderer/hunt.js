@@ -783,9 +783,10 @@ $('hunt').addEventListener('click', e => {
 drawAlerts();
 // Night: started hidden by the scheduled task, or told by the open app
 vin.onNight(() => runHunt(false));
-if (new URLSearchParams(location.search).has('night')) runHunt(false).finally(() => vin.nightDone());
+// Wait for every script (selftest.js loads after this one) before the night run starts
+if (new URLSearchParams(location.search).has('night')) addEventListener('DOMContentLoaded', () => runHunt(false).finally(() => vin.nightDone()));
 // The user chose a nightly search: set it up once in the installed app
-else if (hunt.night && hunt.taskV !== 2) vin.nightTask(true).then(r => { if (r.ok) { hunt.night = true; hunt.taskV = 2; saveHunt(); } });
+else if (hunt.night && hunt.taskV !== 3) vin.nightTask(true).then(r => { if (r.ok) { hunt.night = true; hunt.taskV = 3; saveHunt(); } });
 
 // ---------- viewing checklist on the phone (a Notion row with to-dos), ticks and notes read back
 const INSPECT = ['Cold start: no rattle, smoke or warning lights', 'Read fault codes with an OBD reader', 'VIN on the car matches the papers and the advert', 'Registration document and inspection card: the mileage matches', 'Service book or invoices', 'How many keys, and do they all work', 'Paint thickness on every panel', 'Panel gaps, overspray, signs of respray', 'Rust: sills, arches, jacking points, underneath', 'Oil leaks under the engine and gearbox', 'Coolant level and colour, no oil in it', 'Tyres: same brand on each axle, date code, even wear', 'Brakes: discs not lipped, the car stops straight', 'Test drive: gearbox shifts cleanly, no clunks', 'Test drive: no knocks over bumps, steering straight', 'Air conditioning blows cold; windows, lights and locks work'];
