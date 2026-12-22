@@ -15,6 +15,8 @@ function selfTest(pages) {
     for (const k of ['title', 'price', 'year', 'km', 'fuel', 'gear']) ok(L[k], 'advert page: no ' + k);
     ok(Object.keys(L.params || {}).length >= 8, 'advert page: car details not read');
     ok((L.photos || []).length >= 3, 'advert page: photos not read');
+    const s = scoreAd({ t: L.title || '', price: L.price }, L, null, { budget: 8000, use: 'drift' });
+    ok(s.score > 0 && s.score < 96 && s.drift_score >= 0 && s.repairs_eur > 0 && s.summary, 'advert page: could not be scored');
   });
   if (pages.tax) tryIt('make list', () => {
     const t = parseTax(pages.tax), bmw = t.models[97];

@@ -20,13 +20,14 @@ vin.aiConfig().then(c => { aiEngine = c.engine; }).catch(() => {});
 // ---------- how much AI is left: car checks today (Gemini) or in this 5-hour window (Claude)
 const SCAN_COST = { screen: 1, full: 3 }; // Gemini requests: a quick check is one, Check everything about three (plate, report)
 const hm = iso => new Date(iso).toLocaleTimeString('lt-LT', { hour: '2-digit', minute: '2-digit' });
+const searchUse = () => hunt.ai ? 'the daily search uses up to 5' : 'the daily search uses none';
 async function usageHtml() {
   let u; try { u = await vin.aiUsage(); } catch { return ''; }
   if (!u) return '';
   if (u.engine === 'gemini') {
     const g = u.gemini; if (!g) return 'Gemini: no key saved yet.';
     const learned = g.models.every(m => m.learned);
-    return '<b>Gemini free plan today:</b> about <b>' + g.left + '</b> AI requests left (' + g.used + ' used), enough for about <b>' + Math.floor(g.left / SCAN_COST.screen) + ' quick checks</b> (the daily search does up to 5) or <b>' +
+    return '<b>Gemini free plan today:</b> about <b>' + g.left + '</b> AI requests left (' + g.used + ' used), enough for about <b>' + Math.floor(g.left / SCAN_COST.screen) + ' quick checks</b> (' + searchUse() + ') or <b>' +
       Math.floor(g.left / SCAN_COST.full) + ' full checks</b>. Resets at ' + hm(g.resetAt) + '. No deep checks on Gemini.' +
       (learned ? '' : ' <span class="mute">Estimate: about ' + 20 + ' requests a day on each of ' + g.models.length + ' free models (' + g.models.map(m => m.model).join(', ') + '); VIN Check learns the real limits as they run out.</span>');
   }
@@ -39,7 +40,7 @@ async function usageHtml() {
   } else {
     // Anthropic doesn't publish exact limits, so until one is hit this is a rough guide for the Pro plan
     const k = a.deep && a.screen ? Math.max(3, Math.round(a.deep / a.screen)) : 10;
-    s += ' Rough guide for the <b>Pro</b> plan, per 5-hour window: about <b>10-40 quick checks</b> (the daily search uses up to 5), <b>5-20 full checks</b> or <b>' + Math.max(1, Math.floor(10 / k)) + '-' + Math.max(2, Math.floor(40 / k)) + ' deep checks</b>; Max plans get 5-20 times more.' +
+    s += ' Rough guide for the <b>Pro</b> plan, per 5-hour window: about <b>10-40 quick checks</b> (' + searchUse() + '), <b>5-20 full checks</b> or <b>' + Math.max(1, Math.floor(10 / k)) + '-' + Math.max(2, Math.floor(40 / k)) + ' deep checks</b>; Max plans get 5-20 times more.' +
       ' <span class="mute">A deep check uses about ' + k + ' times as much as a quick check. Once you hit the limit, VIN Check counts what fitted and gives your real numbers.</span>';
   }
   return s;

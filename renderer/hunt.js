@@ -10,7 +10,8 @@ const SEARCH0 = { on: true, name: 'New search', make: '', models: '', yFrom: '',
 // The search chosen on 15 Dec 2026: six-cylinder BMW 3 Series and other cheap rear-wheel-drive cars
 // A new user starts with one empty search to fill in
 const firstSearches = max => [{ ...SEARCH0, name: 'My search', pTo: max, id: 's1' }];
-const SCREEN_MAX = 5; // quick checks per run, to keep Claude usage low
+const SCREEN_MAX = 5; // AI quick checks per run (only with "Use AI in searches" on), and how many of the best new cars go to Notion
+const SCORE_MAX = 60; // adverts the app reads and scores by itself per run; the rest next time
 const DEEP_DAYS = 3; // deep scans pick from adverts first seen in the last few days
 // Notion is optional: the page the user picked (VIN Check makes its "Cars" database inside it), and the
 // database's data source once known (then Claude's own Notion connection can write when there is no secret)
@@ -138,22 +139,23 @@ function costOf(c) {
   return { l100, fuel, ins, repairs, insp, total: fuel + ins + repairs + insp, km: profile.kmy, fuelPrice: profile.fuel };
 }
 
-// mode: 'search' (Search now), 'deep' (Deep-check now) or 'all' (the nightly run). Search and all
-// quick-check up to 5 new adverts and then deep-scan the best of those; 'deep' picks from the last few days.
+// mode: 'search' (Search now), 'deep' (Deep-check now) or 'all' (the nightly run). Search and all use no AI:
+// the app scores every new advert itself (score.js). With hunt.ai on, AI quick-checks up to 5 new adverts and
+// deep-scans the best of those. 'deep' always uses AI and picks from the last few days.
 async function runHunt(manual, mode = manual ? 'search' : 'all') {
   if (hunting) return;
   // The daily run starts at 03:30, or at the first log-in of the day when the PC was off: once a day only
   if (!manual && hunt.lastAuto === today()) return;
   hunting = true;
   const say = t => { hunt.status = t; drawHunt(); }, now = today(), changes = [];
-  let cards = [], fresh = [], deep = '', note = '', failed = '', raw = null;
+  let cards = [], fresh = [], deep = '', note = '', failed = '', raw = null, scored = 0;
   try {
-    // At night: a tiny Claude run first, so an expired sign-in is noticed even when there is nothing new
+    // At night: check that autoplius still reads; with AI on, also a tiny run so an expired sign-in is noticed
     if (!manual) {
       selfTestFail = await liveSelfTest().then(f => f.join('; '), e => 'could not load autoplius: ' + e.message);
       if (selfTestFail) selfTestFail = 'autoplius pages no longer read correctly (' + selfTestFail + '). Searches may miss cars until VIN Check is updated.';
     }
-    if (!manual) await vin.ai({ mode: 'ping', schema: O({ ok: B }), system: 'Answer with ok true.', content: [{ type: 'text', text: 'ok?' }] }).catch(() => {});
+    if (!manual && hunt.ai) await vin.ai({ mode: 'ping', schema: O({ ok: B }), system: 'Answer with ok true.', content: [{ type: 'text', text: 'ok?' }] }).catch(() => {});
     if (mode !== 'deep') {
     raw = await searchAll(say);
     cards = raw.filter(wanted);
@@ -161,7 +163,7 @@ async function runHunt(manual, mode = manual ? 'search' : 'all') {
       const old = hunt.seen[c.id];
       if (old) {
         old.hist = old.hist || [[old.first, old.price]];
-        if (old.price !== c.price) { old.was = old.price; old.hist.push([now, c.price]); }
+        if (old.price !== c.price) { old.was = old.price; old.hist.push([now, c.price]); if (old.screen?.auto) delete old.screen; } // scored again at the new price
         Object.assign(old, c, { last: now }); continue;
       }
       hunt.seen[c.id] = { ...c, first: now, last: now, hist: [[now, c.price]] };
@@ -172,10 +174,22 @@ async function runHunt(manual, mode = manual ? 'search' : 'all') {
     say('Comparing prices and photos…');
     await photoHashes(cards.map(c => hunt.seen[c.id]));
     for (const c of cards) { const s = hunt.seen[c.id]; s.market = marketOf(s); s.dup = dupOf(s); }
-    fresh = cards.map(c => hunt.seen[c.id]).filter(c => !c.screen && !c.hidden && (!c.fail || TRANSIENT.test(c.fail))).sort((a, b) => rank(b) - rank(a)).slice(0, SCREEN_MAX);
+    fresh = cards.map(c => hunt.seen[c.id]).filter(c => !c.screen && !c.hidden && (!c.fail || TRANSIENT.test(c.fail))).sort((a, b) => rank(b) - rank(a)).slice(0, hunt.ai ? SCREEN_MAX : SCORE_MAX);
+    if (!hunt.ai) {
+      let bad = 0;
+      for (const [i, c] of fresh.entries()) {
+        say('Reading advert ' + (i + 1) + ' of ' + fresh.length + ': ' + c.t + ', ' + eur(c.price) + '…');
+        try { c.screen = await autoScreen(c); delete c.fail; scored++; bad = 0; } catch (e) { c.fail = e.message; if (++bad >= 4) break; }
+        await wait(700);
+      }
+      saveHunt();
+      fresh = fresh.filter(c => c.screen && c.screen.verdict !== 'avoid').sort((a, b) => b.screen.score - a.screen.score).slice(0, SCREEN_MAX);
+    }
     for (const [i, c] of fresh.entries()) {
-      say('Quick check ' + (i + 1) + ' of ' + fresh.length + ': ' + c.t + ', ' + eur(c.price) + '…');
-      try { c.screen = await screen(c); delete c.fail; changes.push({ match: c }); } catch (e) { if (e.message === 'stopped') break; c.fail = e.message; }
+      if (hunt.ai) {
+        say('Quick check ' + (i + 1) + ' of ' + fresh.length + ': ' + c.t + ', ' + eur(c.price) + '…');
+        try { c.screen = await screen(c); delete c.fail; scored++; changes.push({ match: c }); } catch (e) { if (e.message === 'stopped') break; c.fail = e.message; }
+      } else changes.push({ match: c });
       if (!c.vin && c.screen?.vinp?.length === 17) c.vin = c.screen.vinp;
       if (!c.vin && hunt.apLogin !== false) { say('VIN for ' + c.t + '…'); c.vin = await siteVin(c.url, () => {}) || undefined; }
       saveHunt();
@@ -197,7 +211,7 @@ async function runHunt(manual, mode = manual ? 'search' : 'all') {
     for (const [id, c] of Object.entries(hunt.seen)) if (c.last < old) delete hunt.seen[id];
     hunt.last = new Date().toLocaleString('lt-LT'); saveHunt();
     }
-    if (hunt.deepN > 0 && aiEngine === 'claude') {
+    if (hunt.deepN > 0 && aiEngine === 'claude' && (hunt.ai || mode === 'deep')) {
       if (manual && mode === 'search' && fresh.some(c => c.screen)) showHunt(false);
       deep = await deepBest(say, changes, mode === 'deep' ? null : fresh);
       if (manual && mode === 'search') showHunt(true);
@@ -205,7 +219,7 @@ async function runHunt(manual, mode = manual ? 'search' : 'all') {
     if (!manual && mode !== 'deep') { const rep = weeklyReport(); if (rep) changes.push({ report: rep }); }
     const out = [...new Set(changes)];
     if (out.length) { say('Writing ' + out.length + ' change' + (out.length > 1 ? 's' : '') + ' to Notion…'); note = await toNotion(out).then(() => ' Written to Notion.', e => ' Notion: ' + e.message); }
-    hunt.status = (mode === 'deep' ? '' : 'Last search ' + hunt.last + ': ' + cards.length + ' matches from ' + hunt.searches.filter(s => s.on).length + ' searches, ' + fresh.length + ' new quick-checked, ' + hunt.watch.length + ' watched.') + deep + note;
+    hunt.status = (mode === 'deep' ? '' : 'Last search ' + hunt.last + ': ' + cards.length + ' matches from ' + hunt.searches.filter(s => s.on).length + ' searches, ' + scored + ' new ' + (hunt.ai ? 'quick-checked with AI' : 'scored by the app (no AI used)') + ', ' + hunt.watch.length + ' watched.') + deep + note;
   } catch (e) { failed = e.message; hunt.status = 'Search failed: ' + e.message; }
   await checkHealth({ mode, raw, failed, note }).catch(e => console.warn('health', e));
   if (!manual && !failed) hunt.lastAuto = today();
@@ -229,7 +243,7 @@ async function checkHealth(r) {
   }
   if (/Notion: /.test(r.note || '')) found.notion = ['Notion update failed', r.note.replace(/^.*Notion: /, '')];
   if (selfTestFail) found.tests = ['Self-test failed', selfTestFail];
-  const limited = Object.values(hunt.seen).filter(c => c.last === today() && /limit/i.test((c.fail || '') + ' ' + (c.deepFail || '')));
+  const limited = !hunt.ai && r.mode !== 'deep' ? [] : Object.values(hunt.seen).filter(c => c.last === today() && /limit/i.test((c.fail || '') + ' ' + (c.deepFail || '')));
   if (limited.length) found.limit = ['Claude usage limit reached', limited.length + ' check' + (limited.length > 1 ? 's' : '') + ' stopped at your Claude plan\'s usage limit (the scans share it with your chats). They are tried again in the next daily scan.'];
   if (hunt.apLogin === false && hunt.deepN > 0) found.aplogin = ['Log in to autoplius in VIN Check', 'autoplius shows VINs only to logged-in users, so deep scans and VINs on the cards are missing. In VIN Check, open any autoplius advert in the site viewer, log in there (tick "remember me" if offered), and leave the app open or closed: it keeps the login now.'];
   const prev = hunt.alerts || {}, next = {}, out = [];
@@ -577,7 +591,10 @@ Rows:
 }
 async function toNotion(changes) {
   if (!changes.length || !notionOn()) return;
-  if (!(await useApi())) return NOTION.ds && (await vin.aiConfig()).engine === 'claude' ? claudeRows(changes.map(rowOf)) : undefined;
+  if (!(await useApi())) {
+    if (!hunt.ai) throw new Error('add a Notion secret in Car search (without one, only AI can write to Notion, and AI is off for searches)');
+    return NOTION.ds && (await vin.aiConfig()).engine === 'claude' ? claudeRows(changes.map(rowOf)) : undefined;
+  }
   for (const x of changes) {
     try { await upsertRow(rowOf(x)); }
     catch (e) { if (/not found/i.test(e.message) && hunt.db) { hunt.db = ''; hunt.rows = {}; saveHunt(); await upsertRow(rowOf(x)); } else throw e; }
@@ -612,7 +629,7 @@ function drawHunt() {
   const all = Object.values(hunt.seen).filter(c => !c.hidden && c.last >= recent && wanted(c));
   const short = all.filter(c => c.screen).sort((a, b) => !!b.deep - !!a.deep || b.screen.score - a.screen.score), other = all.filter(c => !c.screen).sort((a, b) => rank(b) - rank(a)).slice(0, 30);
   $('h-watch').innerHTML = hunt.watch.map(w => huntCard(w, w)).join('') || '<p class="mute">Press Watch on a car, or on a report, to follow its price and know when it is sold or listed again.</p>';
-  $('h-short').innerHTML = short.map(c => huntCard(c)).join('') || '<p class="mute">Claude quick-checks the ' + SCREEN_MAX + ' most promising new adverts on every search.</p>';
+  $('h-short').innerHTML = short.map(c => huntCard(c)).join('') || '<p class="mute">Every search reads and scores the new adverts. The best ones show here.</p>';
   $('h-other').innerHTML = other.map(c => huntCard(c)).join('') || '<p class="mute">Nothing else.</p>';
   for (const i of $('hunt').querySelectorAll('img[data-p]')) if (i.dataset.p && !i.src) vin.fetchImage('https://autoplius-img.dgn.lt/ann_25_' + i.dataset.p).then(g => { if (g.ok) i.src = 'data:' + g.ok.type + ';base64,' + g.ok.data; });
 }
@@ -672,11 +689,11 @@ function filterPicker(box, q) {
     g.hidden = !any;
   }
 }
-// After the make or a filter changes: model years once per make (Claude), then which models have adverts now
+// After the make or a filter changes: model years once per make (AI, only when it's on for searches), then which models have adverts now
 function refreshPicker(s) {
   redrawPicker(s);
   if (!s.makeId || !apTax) return;
-  if (!taxYears[s.makeId] && !yearsLoading[s.makeId]) {
+  if (hunt.ai && !taxYears[s.makeId] && !yearsLoading[s.makeId]) {
     const p = loadYears(s.makeId); redrawPicker(s);
     p?.catch(e => console.warn('model years', e.message)).finally(() => hunt.searches.filter(x => x.makeId === s.makeId).forEach(redrawPicker));
   }
@@ -703,7 +720,7 @@ function migrateSearches() {
   if (changed) saveHunt();
 }
 async function drawHuntSettings() {
-  drawSearches(); $('h-deepn').value = hunt.deepN;
+  drawSearches(); $('h-deepn').value = hunt.deepN; $('h-ai').checked = !!hunt.ai;
   const claude = aiEngine === 'claude';
   $('h-deep').disabled = $('h-deepn').disabled = !claude;
   $('h-deep').title = claude ? '' : 'Deep scans need Claude (a Pro or Max plan): choose Claude Code in Settings';
@@ -723,6 +740,7 @@ function showHunt(on) {
 $('huntbtn').addEventListener('click', () => showHunt($('hunt').hidden));
 $('h-run').addEventListener('click', () => runHunt(true));
 $('h-deep').addEventListener('click', () => { showHunt(false); runHunt(true, 'deep').finally(() => showHunt(true)); });
+$('h-ai').addEventListener('change', e => { hunt.ai = e.target.checked; saveHunt(); drawUsage(); });
 $('h-deepn').addEventListener('change', () => { hunt.deepN = Math.max(0, Math.min(5, +$('h-deepn').value || 0)); saveHunt(); });
 $('h-add').addEventListener('click', () => { hunt.searches.push({ ...SEARCH0, id: 's' + Date.now() }); saveHunt(); drawSearches(); });
 $('h-searches').addEventListener('change', e => {

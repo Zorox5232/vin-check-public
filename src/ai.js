@@ -97,10 +97,26 @@ async function runAI(job, onProgress) {
   catch (e) { if (/usage limit|limit reached|rate limit|hit your limit/i.test(e.message)) logLimit(); throw e; }
 }
 
-async function runClaude({ mode, system, schema, content }, m, onProgress) {
+// Every run is a separate claude.exe sharing one sign-in file. When the access token is stale, two runs starting together both
+// refresh it, the second refresh invalidates the first, and a good sign-in shows as "expired". So runs start one at a time until
+// the first has had an answer (token refreshed), and a sign-in failure is retried once before it is reported.
+let startGate = Promise.resolve();
+async function runClaude(job, m, onProgress) {
+  try { return await runClaudeOnce(job, m, onProgress, false); }
+  catch (e) {
+    if (!e || !e.authFail) throw e;
+    await new Promise(r => setTimeout(r, 5000));
+    return runClaudeOnce(job, m, onProgress, true);
+  }
+}
+async function runClaudeOnce({ mode, system, schema, content }, m, onProgress, retried) {
+  const prev = startGate; let release = () => {}; startGate = new Promise(r => { release = r; });
+  let gateTimer; const open = () => { clearTimeout(gateTimer); release(); };
+  await prev;
+  gateTimer = setTimeout(open, 90000);
   const exe = await findClaude();
-  if (!exe) throw new Error('Claude Code isn\'t installed on this PC');
-  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(CLAUDE|ANTHROPIC|ELECTRON)/i.test(k)));
+  if (!exe) { open(); throw new Error('Claude Code isn\'t installed on this PC'); }
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k === 'CLAUDE_CODE_OAUTH_TOKEN' || !/^(CLAUDE|ANTHROPIC|ELECTRON)/i.test(k)));
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'vincheck-'));
   const args = ['-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--model', m.model || 'sonnet',
     ...(m.notion ? ['--disallowedTools', BLOCKED, '--allowedTools', NOTION_TOOLS] : ['--tools', m.tools, '--strict-mcp-config']),
@@ -121,7 +137,8 @@ async function runClaude({ mode, system, schema, content }, m, onProgress) {
       while ((i = buf.indexOf('\n')) >= 0) {
         const line = buf.slice(0, i); buf = buf.slice(i + 1);
         let j; try { j = JSON.parse(line); } catch { continue; }
-        if (j.type === 'result') result = j;
+        if (j.type === 'result') { result = j; open(); }
+        if (j.type === 'assistant') open();
         if (j.type === 'assistant') for (const b of j.message?.content || []) {
           if (b.type === 'tool_use' && b.name === 'WebSearch') onProgress('Searching: ' + String(b.input?.query || '').slice(0, 120));
           if (b.type === 'tool_use' && b.name === 'WebFetch') { try { onProgress('Reading: ' + new URL(b.input.url).hostname); } catch {} }
@@ -133,14 +150,17 @@ async function runClaude({ mode, system, schema, content }, m, onProgress) {
       const w = String(d).match(/sign-in ends between (\d{4}-\d\d-\d\d) and (\d{4}-\d\d-\d\d)/);
       if (w) p.expiring = { state: 'expiring', from: w[1], to: w[2] };
     });
-    p.on('error', e => { err = e.message; });
+    p.on('error', e => { err = e.message; open(); });
     p.stdin.on('error', () => {});
     p.on('close', () => {
-      clearTimeout(timer); running.delete(p);
+      clearTimeout(timer); running.delete(p); open();
       fs.rm(cwd, { recursive: true, force: true }, () => {});
       if (p.stopped) return reject(new Error('stopped'));
       const said = err + ' ' + String(result?.result || '');
-      if (AUTH_FAIL.test(said) && (!result || result.is_error)) Object.assign(health, { signin: { state: 'expired' }, at: new Date().toISOString() });
+      if (AUTH_FAIL.test(said) && (!result || result.is_error)) {
+        if (!retried && !p.stopped && !timedOut) return reject(Object.assign(new Error('Claude sign-in failed, retrying'), { authFail: true }));
+        Object.assign(health, { signin: { state: 'expired' }, at: new Date().toISOString() });
+      }
       else if (result && !result.is_error) Object.assign(health, { signin: p.expiring || null, at: new Date().toISOString() });
       if (timedOut) return reject(new Error('Claude took longer than ' + m.minutes + ' minutes'));
       if (!result) return reject(new Error(err.trim() || 'Claude Code closed without an answer'));

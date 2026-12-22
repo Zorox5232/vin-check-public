@@ -50,9 +50,10 @@
 <h2>Car search</h2>
 <p id="h-status" class="mute" role="status"></p>
 <div class="go"><button class="btn big" type="button" id="h-run">Search now</button><button class="btn alt big" type="button" id="h-deep">Deep-scan the best now</button>
-<label>Deep scans a night<input id="h-deepn" type="number" min="0" max="5" step="1"></label></div>
+<label>Deep scans at a time<input id="h-deepn" type="number" min="0" max="5" step="1"></label></div>
 <p id="h-usage" class="usage"></p>
-<p class="mute">Every night VIN Check runs your searches, quick-checks the 5 most promising new adverts, then runs the full check and the deep check on the best of those 5 by score (about 30–40 minutes each). Search now does the same. Steps that need a person, like robot checks, are skipped.</p>
+<p class="mute">Once a day, and when you press Search now, VIN Check reads your searches on autoplius, opens every new advert and scores it by itself: price against similar cars, mileage, inspection, known weak engines, the seller's words and your budget. This uses no AI. It can't judge photos, so use Check everything (AI) on a car you like. Deep-scan the best now also uses AI.</p>
+<label class="chk"><input type="checkbox" id="h-ai"> Use AI in searches too: it looks at the photos of up to 5 new cars, then deep-scans the best. This uses your Claude or Gemini limits every day</label>
 <h3>Your searches</h3>
 <div id="h-searches"></div>
 <button class="btn alt" type="button" id="h-add">Add a search</button>
@@ -119,7 +120,7 @@
 <script src="app.js"></script>
 <script src="auto.js"></script>
 <script src="models.js"></script>
-<script src="hunt.js"></script>
+<script src="score.js"></script><script src="hunt.js"></script>
 <script src="selftest.js"></script>
 </body>
 </html>
